@@ -284,17 +284,14 @@ jobs:
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3
           cd AnyKernel3
           rm -rf .git README.md .github
-          if [ -f ../arch/arm64/boot/Image.gz-dtb ]; then
-            cp ../arch/arm64/boot/Image.gz-dtb .
-          elif [ -f ../arch/arm64/boot/Image.gz ]; then
+          if [ -f ../arch/arm64/boot/Image.gz ]; then
             cp ../arch/arm64/boot/Image.gz .
           else
-            echo "❌ 内核镜像未生成，打包终止"
+            echo "❌ Image.gz 未生成"
             exit 1
           fi
-          # 不刷 DTB，用系统自带的
-          # [ -f ../arch/arm64/boot/dts/vendor/qcom/kona-v2.1-xrsrku4.dtb ] && \
-          #   cp ../arch/arm64/boot/dts/vendor/qcom/kona-v2.1-xrsrku4.dtb ./dtb
+          # 本轮不刷 dtb，用原机 dtb 验证触屏
+          # cp ../arch/arm64/boot/dts/vendor/qcom/kona-v2.1-xrsrku4.dtb ./dtb
           sed -i 's/^kernel.string=.*/kernel.string=lmi-SukiSU-Ultra-4.19-MIUI-NoSpoof/' anykernel.sh
           sed -i 's/^do.devicecheck=.*/do.devicecheck=0/' anykernel.sh
           zip -r9 ../Kernel_lmi_SukiSU_4.19_MIUI_nospoof.zip . -x '*placeholder'
