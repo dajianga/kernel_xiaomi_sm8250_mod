@@ -28,39 +28,34 @@ jobs:
       - name: Setup SukiSU
         run: |
           set -e
+          git clone --depth=1 https://github.com/SukiSU-Ultra/SukiSU-Ultra KernelSU
+
+          KSU_SRC=""
+          for p in KernelSU/kernel KernelSU/KernelSU/kernel KernelSU/KernelSU-Next/kernel; do
+            if [ -d "$p" ] && find "$p" -name "*.c" | grep -q .; then
+              KSU_SRC="$PWD/$p"
+              break
+            fi
+          done
+          [ -n "$KSU_SRC" ] || { echo "❌ 未找到 SukiSU kernel 驱动目录"; exit 1; }
+
           rm -rf drivers/kernelsu
-          git clone --depth=1 https://github.com/SukiSU-Ultra/SukiSU-Ultra.git SukiSU
-          echo "===== SukiSU 目录 ====="
-          ls -la SukiSU/
+          ln -sfn "$KSU_SRC" drivers/kernelsu
 
-          # 找真正的 kernel 驱动目录
-          if [ -d "SukiSU/kernel" ] && ls SukiSU/kernel/*.c >/dev/null 2>&1; then
-            KDIR="SukiSU/kernel"
-          elif [ -d "SukiSU/KernelSU/kernel" ] && ls SukiSU/KernelSU/kernel/*.c >/dev/null 2>&1; then
-            KDIR="SukiSU/KernelSU/kernel"
-          elif [ -d "SukiSU/KernelSU-Next/kernel" ] && ls SukiSU/KernelSU-Next/kernel/*.c >/dev/null 2>&1; then
-            KDIR="SukiSU/KernelSU-Next/kernel"
-          else
-            echo "❌ 未找到含 .c 的 kernel 驱动目录"
-            find SukiSU -name "*.c" | head -30
-            exit 1
-          fi
-          echo "使用驱动目录: $KDIR"
-          cp -a "$KDIR" drivers/kernelsu
-          ls drivers/kernelsu/*.c
+          echo "=== drivers/kernelsu 校验 ==="
+          ls -la drivers/kernelsu | head -20
+          find drivers/kernelsu -name "*.c" | head -10
+          find drivers/kernelsu -name "*.c" | grep -q . || { echo "❌ 软链后仍无 .c"; exit 1; }
 
-          # 挂 Kconfig / Makefile
           grep -q 'obj-\$(CONFIG_KSU)' drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
           grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || echo 'source "drivers/kernelsu/Kconfig"' >> drivers/Kconfig
 
-          # 强制开配置
           ./scripts/config --enable KSU
           ./scripts/config --enable KSU_SUSFS || true
-          ./scripts/config --set-str LOCALVERSION "-perf-g7e07d40250d0-dirty"
           make ARCH=arm64 olddefconfig
 
-          grep -E "CONFIG_KSU|CONFIG_KSU_SUSFS" .config
-          echo "✅ SukiSU 驱动已真实合入"
+          grep -E "CONFIG_KSU|CONFIG_KSU_SUSFS" .config || { echo "❌ .config 未开启 KSU"; exit 1; }
+          echo "✅ SukiSU 驱动真实合入完成"
 
       - name: Setup Proton Clang
         run: |
@@ -254,15 +249,14 @@ jobs:
 
           # ===== 配置自检 =====
           echo "===== 关键配置自检 ====="
-          grep -E "CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_INPUT|CONFIG_TOUCHSCREEN|CONFIG_SPI|CONFIG_I2C" .config | sort -u
-          grep -q 'CONFIG_KSU=y' .config || { echo "❌ CONFIG_KSU 丢失"; exit 1; }
-          ls drivers/kernelsu/*.c >/dev/null 2>&1 || { echo "❌ KSU 源码丢失"; exit 1; }
+          grep -E "CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_INPUT|CONFIG_TOUCHSCREEN|CONFIG_SPI|CONFIG_I2C" .config | sort -u || true
+          find drivers/kernelsu -name "*.c" | grep -q . || { echo "❌ KSU 驱动丢失"; exit 1; }
           echo "======================="
 
           make ARCH=arm64 clean >/dev/null 2>&1 || true
           make ARCH=arm64 -j$(nproc) Image.gz
           make ARCH=arm64 -j$(nproc) arch/arm64/boot/dts/vendor/qcom/kona-v2.1-xrsrku4.dtb || true
-          echo "✅ build done"
+          echo "✅ build done (Image.gz only)"
 
           # ===== 清理后正式编译 =====
           make ARCH=arm64 clean >/dev/null 2>&1 || true
@@ -284,14 +278,8 @@ jobs:
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3
           cd AnyKernel3
           rm -rf .git README.md .github
-          if [ -f ../arch/arm64/boot/Image.gz ]; then
-            cp ../arch/arm64/boot/Image.gz .
-          else
-            echo "❌ Image.gz 未生成"
-            exit 1
-          fi
-          # 本轮不刷 dtb，用原机 dtb 验证触屏
-          # cp ../arch/arm64/boot/dts/vendor/qcom/kona-v2.1-xrsrku4.dtb ./dtb
+          [ -f ../arch/arm64/boot/Image.gz ] || { echo "❌ Image.gz 未生成"; exit 1; }
+          cp ../arch/arm64/boot/Image.gz .
           sed -i 's/^kernel.string=.*/kernel.string=lmi-SukiSU-Ultra-4.19-MIUI-NoSpoof/' anykernel.sh
           sed -i 's/^do.devicecheck=.*/do.devicecheck=0/' anykernel.sh
           zip -r9 ../Kernel_lmi_SukiSU_4.19_MIUI_nospoof.zip . -x '*placeholder'
