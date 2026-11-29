@@ -27,44 +27,40 @@ jobs:
 
       - name: Setup SukiSU
         run: |
-          git config --global http.postBuffer 524288000
-          git config --global http.version HTTP/1.1
-          rm -rf KernelSU
-          
-          # 克隆 SukiSU-Ultra
-          for i in 1 2 3; do
-            echo "=== 克隆 SukiSU-Ultra 第 $i 次 ==="
-            git clone --depth=1 https://github.com/SukiSU-Ultra/SukiSU-Ultra.git KernelSU && break
-            sleep 10
-          done
-          [ -d KernelSU ] || { echo "❌ 克隆失败"; exit 1; }
-          
-          # 查找真正的 kernel 驱动目录
-          echo "=== KernelSU 目录结构 ==="
-          ls -la KernelSU/
-          
-          # 尝试常见路径
-          if [ -d "KernelSU/kernel" ]; then
-            ln -sfn "$PWD/KernelSU/kernel" drivers/kernelsu
-          elif [ -d "KernelSU/KernelSU/kernel" ]; then
-            ln -sfn "$PWD/KernelSU/KernelSU/kernel" drivers/kernelsu
-          elif [ -d "KernelSU/KernelSU-Next/kernel" ]; then
-            ln -sfn "$PWD/KernelSU/KernelSU-Next/kernel" drivers/kernelsu
+          set -e
+          rm -rf drivers/kernelsu
+          git clone --depth=1 https://github.com/SukiSU-Ultra/SukiSU-Ultra.git SukiSU
+          echo "===== SukiSU 目录 ====="
+          ls -la SukiSU/
+
+          # 找真正的 kernel 驱动目录
+          if [ -d "SukiSU/kernel" ] && ls SukiSU/kernel/*.c >/dev/null 2>&1; then
+            KDIR="SukiSU/kernel"
+          elif [ -d "SukiSU/KernelSU/kernel" ] && ls SukiSU/KernelSU/kernel/*.c >/dev/null 2>&1; then
+            KDIR="SukiSU/KernelSU/kernel"
+          elif [ -d "SukiSU/KernelSU-Next/kernel" ] && ls SukiSU/KernelSU-Next/kernel/*.c >/dev/null 2>&1; then
+            KDIR="SukiSU/KernelSU-Next/kernel"
           else
-            echo "❌ 找不到 kernel 驱动目录，尝试列出所有 .c 文件："
-            find KernelSU -name "*.c" | head -20
+            echo "❌ 未找到含 .c 的 kernel 驱动目录"
+            find SukiSU -name "*.c" | head -30
             exit 1
           fi
-          
-          # 验证软链内容
-          echo "=== drivers/kernelsu 内容 ==="
-          ls -la drivers/kernelsu/ | head -20
-          ls drivers/kernelsu/*.c 2>/dev/null || echo "❌ 没有 .c 文件，软链可能指向错误目录"
-          
-          # 添加 Makefile 和 Kconfig 入口
+          echo "使用驱动目录: $KDIR"
+          cp -a "$KDIR" drivers/kernelsu
+          ls drivers/kernelsu/*.c
+
+          # 挂 Kconfig / Makefile
           grep -q 'obj-\$(CONFIG_KSU)' drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
           grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || echo 'source "drivers/kernelsu/Kconfig"' >> drivers/Kconfig
-          echo "✅ SukiSU 集成完成"
+
+          # 强制开配置
+          ./scripts/config --enable KSU
+          ./scripts/config --enable KSU_SUSFS || true
+          ./scripts/config --set-str LOCALVERSION "-perf-g7e07d40250d0-dirty"
+          make ARCH=arm64 olddefconfig
+
+          grep -E "CONFIG_KSU|CONFIG_KSU_SUSFS" .config
+          echo "✅ SukiSU 驱动已真实合入"
 
       - name: Setup Proton Clang
         run: |
