@@ -28,44 +28,34 @@ jobs:
       - name: Setup SukiSU
         run: |
           set -e
-          KSU_REPO=https://github.com/SukiSU-Ultra/SukiSU-Ultra.git
-          KSU_TMP=kernelsu-src
+          echo "Cloning into 'kernelsu-src'..."
+          rm -rf kernelsu-src drivers/kernelsu
+          git clone --depth=1 https://github.com/SukiSU-Ultra/SukiSU-Ultra.git kernelsu-src
 
-          # 1. 干净克隆（放到内核根目录，不在 drivers 下）
-          rm -rf "$KSU_TMP" drivers/kernelsu
-          git clone --depth=1 "$KSU_REPO" "$KSU_TMP"
-
-          # 2. 定位真实 Kconfig/Makefile（兼容根目录或 kernelsu/ 子目录）
-          if [ -f "$KSU_TMP/Kconfig" ] || [ -f "$KSU_TMP/Kconfig" ]; then
-            KSU_SRC_ROOT="$KSU_TMP"
-          elif [ -f "$KSU_TMP/kernelsu/Kconfig" ] || [ -f "$KSU_TMP/kernelsu/Kconfig" ]; then
-            KSU_SRC_ROOT="$KSU_TMP/kernelsu"
-          else
+          # 实际源码在 kernelsu-src/kernel/
+          KSU_REAL=kernelsu-src/kernel
+          [ -f "$KSU_REAL/Kconfig" ] && [ -f "$KSU_REAL/Makefile" ] || {
             echo "❌ 未找到 SukiSU Kconfig/Makefile，克隆目录结构如下："
-            find "$KSU_TMP" -maxdepth 2 -name "Kconfig*" -o -name "Kconfig" -o -name "Makefile" | head -20
+            find kernelsu-src -maxdepth 3 \( -name Kconfig -o -name Makefile \) | head -30
             exit 1
-          fi
-
-          # 3. 软链到 drivers/kernelsu（用绝对路径，避免相对层级错）
-          ln -sfn "$(pwd)/$KSU_SRC_ROOT" drivers/kernelsu
-
-          # 4. 硬校验
-          [ -f drivers/kernelsu/Kconfig ] || [ -f drivers/kernelsu/Kconfig ] || { echo "❌ drivers/kernelsu/Kconfig 不存在"; exit 1; }
-          [ -f drivers/kernelsu/Makefile ] || { echo "❌ drivers/kernelsu/Makefile 不存在"; exit 1; }
+          }
 
           echo "=== KSU Kconfig 真实符号 ==="
-          grep -nE '^[[:space:]]*config[[:space:]]+(KSU|KERNELSU)' drivers/kernelsu/Kconfig 2>/dev/null | head -20 || true
+          grep -nE '^[[:space:]]*config[[:space:]]+(KSU|KERNELSU)' "$KSU_REAL/Kconfig" | head -20 || true
           echo "=== KSU Makefile 头部 ==="
-          head -30 drivers/kernelsu/Makefile
+          head -30 "$KSU_REAL/Makefile"
 
-          # 5. 清旧挂载
+          # 软链到 drivers/kernelsu
+          ln -sfn "../$KSU_REAL" drivers/kernelsu
+
+          # 清旧挂载
           sed -i '/kernelsu\/Kconfig/d; /obj-.*CONFIG_KSU.*kernelsu/d' drivers/Kconfig drivers/Makefile 2>/dev/null || true
 
-          # 6. 顶层挂载
+          # 顶层挂载
           echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
           echo 'source "drivers/kernelsu/Kconfig"' >> drivers/Kconfig
 
-          # 7. defconfig
+          # defconfig
           DEFCONFIG=""
           for d in vendor/lmi_defconfig lmi_defconfig vendor/kona_defconfig kona_defconfig; do
             [ -f "arch/arm64/configs/$d" ] && DEFCONFIG="$d" && break
@@ -74,7 +64,7 @@ jobs:
           echo "使用 defconfig: $DEFCONFIG"
           make ARCH=arm64 "$DEFCONFIG"
 
-          # 8. 开 KSU
+          # 开 KSU
           ./scripts/config --enable KSU
           ./scripts/config --enable KSU_SUSFS 2>/dev/null || true
           ./scripts/config --enable KSU_MANUAL_SU 2>/dev/null || true
@@ -85,7 +75,7 @@ jobs:
           echo "=== olddefconfig 后 ==="
           grep -iE '^CONFIG_.*KSU' .config || true
 
-          # 9. 兜底
+          # 兜底
           if ! grep -q '^CONFIG_KSU=y' .config; then
             echo "=== 强制写入 syncconfig ==="
             sed -i '/^CONFIG_KSU.*=/d' .config
@@ -96,174 +86,11 @@ jobs:
           grep -q '^CONFIG_KSU=y' .config || { echo "❌ .config 仍未开启 KSU"; tail -15 drivers/Kconfig; exit 1; }
           find -L drivers/kernelsu -name "*.c" | grep -q . || { echo "❌ KSU 驱动丢失"; exit 1; }
           echo "✅ SukiSU 驱动真实合入完成"
-          
-
-      - name: Setup Proton Clang
-        run: |
-          wget -q https://github.com/kdrag0n/proton-clang/archive/refs/tags/20210522.tar.gz
-          tar -xf 20210522.tar.gz
-          ./proton-clang-20210522/bin/clang --version
 
       - name: Build kernel
         run: |
           set -e
-          export PATH="$PWD/proton-clang-20210522/bin:$PATH"
-          export ARCH=arm64
-          export CC=clang
-          export CLANG_TRIPLE=aarch64-linux-gnu-
-          export CROSS_COMPILE=aarch64-linux-gnu-
-          export KCFLAGS="-w"
-          export DTC_FLAGS="-f"
-
-          cp arch/arm64/configs/lmi_stock-defconfig arch/arm64/configs/lmi_stock_defconfig 2>/dev/null || true
-          make ARCH=arm64 lmi_stock_defconfig
-
-          scripts/config --enable CONFIG_KSU
-          scripts/config --enable CONFIG_KSU_SUSFS
-          scripts/config --disable CONFIG_KSU_SUSFS_SPOOF_UNAME
-          scripts/config --disable CONFIG_CLK_QCOM_DEBUG 2>/dev/null || true
-          scripts/config --disable CONFIG_CLK_DEBUG 2>/dev/null || true
-          scripts/config --disable CONFIG_CLK_QCOM_UEBUG 2>/dev/null || true
-          scripts/config --disable CONFIG_COMMON_CLK_QCOM_UEBUG 2>/dev/null || true
-          scripts/config --disable CONFIG_DEBUG_CC 2>/dev/null || true
-          scripts/config --disable CONFIG_CLK_QCOM_DEBUGCC 2>/dev/null || true
-          scripts/config --disable CONFIG_IPA_V3 2>/dev/null || true
-          scripts/config --disable CONFIG_IPA_DEBUGFS 2>/dev/null || true
-
-          # ===== 清理 clk 旧对象缓存 =====
-          find drivers/clk/qcom -name '*.o' -o -name '*.a' -o -name '*.mod' | xargs rm -f 2>/dev/null || true
-          rm -f drivers/clk/qcom/.clk-uebug.o.cmd drivers/clk/qcom/.clk-debug.o.cmd drivers/clk/qcom/.debugcc-kona.o.cmd 2>/dev/null || true
-
-          # ===== binder stub（整块配对注入） =====
-          BINDER=drivers/android/binder.c
-          [ -f "$BINDER" ] || BINDER=techpack/android/binder.c
-          if [ -f "$BINDER" ]; then
-            sed -i '/^static inline int is_critical_task/d' "$BINDER"
-            sed -i '/^static inline void set_inherit_top_app/d' "$BINDER"
-            sed -i '/^static inline void restore_inherit_top_app/d' "$BINDER"
-            sed -i '/^#ifndef is_critical_task/,/^#endif/d' "$BINDER"
-            sed -i '/^#ifndef set_inherit_top_app/,/^#endif/d' "$BINDER"
-            sed -i '/^#ifndef restore_inherit_top_app/,/^#endif/d' "$BINDER"
-            sed -i '/__BINDER_STUB_FUNCS/d' "$BINDER"
-            if ! grep -q "^int is_critical_task" "$BINDER"; then
-              {
-                echo '#ifndef __BINDER_STUB_FUNCS'
-                echo '#define __BINDER_STUB_FUNCS'
-                echo '#include <linux/sched.h>'
-                echo 'int is_critical_task(struct task_struct *t) { return 0; }'
-                echo 'void set_inherit_top_app(struct task_struct *t, struct task_struct *f) {}'
-                echo 'void restore_inherit_top_app(struct task_struct *t) {}'
-                echo '#endif'
-                echo ''
-                cat "$BINDER"
-              } > "$BINDER.tmp" && mv "$BINDER.tmp" "$BINDER"
-              echo "✅ binder stub 已注入"
-            fi
-          fi
-
-          # ===== audio 格式符修复 =====
-          sed -i 's/active_ch_cnt:%lu/active_ch_cnt:%lx/' techpack/audio/asoc/codecs/bolero/tx-macro.c 2>/dev/null || true
-          sed -i 's/active_ch_cnt:%d/active_ch_cnt:%lx/' techpack/audio/asoc/codecs/bolero/tx-macro.c 2>/dev/null || true
-          sed -i 's/with err %d/with err %ld/' drivers/char/adspprpc.c 2>/dev/null || true
-          sed -i 's/int ret;/int ret = 0;/' techpack/audio/asoc/codecs/cs35141/vm_adsp.c 2>/dev/null || true
-          sed -i 's/int port_idx;/int port_idx = 0;/' techpack/audio/dsp/q6adm.c 2>/dev/null || true
-
-          # ===== clk-debug / uebug / debugcc 彻底处理（含完整 stub） =====
-          : > drivers/clk/qcom/debugcc-kona.c 2>/dev/null || true
-          cat > drivers/clk/qcom/clk-uebug.c <<'EOF'
-          #include <linux/clk-provider.h>
-          #include <linux/module.h>
-          const struct clk_ops clk_uebug_mux_ops = {};
-          int clk_uebug_measure_add(struct clk *clk, void *data) { return 0; }
-          int clk_uebug_init(struct clk *clk, void __iomem *base) { return 0; }
-          int clk_uebug_measure_update(struct clk *clk) { return 0; }
-          EXPORT_SYMBOL(clk_uebug_mux_ops);
-          EXPORT_SYMBOL(clk_uebug_measure_add);
-          EXPORT_SYMBOL(clk_uebug_init);
-          EXPORT_SYMBOL(clk_uebug_measure_update);
-          EOF
-          cat > drivers/clk/qcom/clk-debug.c <<'EOF'
-          #include <linux/clk-provider.h>
-          #include <linux/io.h>
-          #include <linux/platform_device.h>
-          #include <linux/module.h>
-          const struct clk_ops clk_debug_mux_ops = {};
-          void __iomem *map_debug_bases(struct platform_device *pdev, const char *name, int index) { return NULL; }
-          int clk_debug_measure_register(struct clk_hw *hw) { return 0; }
-          int clk_debug_measure_add(struct clk *clk, void *data) { return 0; }
-          int clk_debug_bus_vote(struct clk *clk, int enable) { return 0; }
-          EXPORT_SYMBOL(clk_debug_mux_ops);
-          EXPORT_SYMBOL(map_debug_bases);
-          EXPORT_SYMBOL(clk_debug_measure_register);
-          EXPORT_SYMBOL(clk_debug_measure_add);
-          EXPORT_SYMBOL(clk_debug_bus_vote);
-          EOF
-          sed -i -E 's/^[[:space:]]*(obj-y|obj-m)[[:space:]]*\+?=[^#]*(clk-uebug|debugcc-kona)[^#]*/#&/' drivers/clk/qcom/Makefile 2>/dev/null || true
-          grep -q 'clk-debug.o' drivers/clk/qcom/Makefile 2>/dev/null || \
-            echo 'obj-y += clk-debug.o' >> drivers/clk/qcom/Makefile
-
-          # ===== trace 头空宏 =====
-          cat > drivers/clk/qcom/trace.h <<'EOF'
-          #ifndef __CLK_QCOM_TRACE_H
-          #define __CLK_QCOM_TRACE_H
-          #define trace_clk_branch(...) do { } while (0)
-          #define trace_clk_set_rate(...) do { } while (0)
-          #define trace_clk_enable(...) do { } while (0)
-          #define trace_clk_disable(...) do { } while (0)
-          #endif
-          EOF
-          cat > techpack/display/pll/pll_trace.h <<'EOF'
-          #ifndef __PLL_TRACE_H
-          #define __PLL_TRACE_H
-          #define trace_mddss_pll_enable(...) do { } while (0)
-          #define trace_mddss_pll_disable(...) do { } while (0)
-          #define trace_mddss_pll_set_rate(...) do { } while (0)
-          #define trace_mdss_pll_lock_start(...) do { } while (0)
-          #define trace_mdss_pll_lock_end(...) do { } while (0)
-          #define MDSS_PLL_ATRACE_BEGIN(...) do { } while (0)
-          #define MDSS_PLL_ATRACE_END(...) do { } while (0)
-          #endif
-          EOF
-          cat > drivers/hid/hid-trace.h <<'EOF'
-          #ifndef __HID_TRACE_H
-          #define __HID_TRACE_H
-          #endif
-          EOF
-
-          # ===== trace 调用点注释 =====
-          QVR=drivers/hid/hid-qvr.c
-          [ -f "$QVR" ] && sed -i 's/[[:space:]]*trace_qvr_.*(.*);/\/\/ &/' "$QVR"
-          for f in techpack/display/pll/*.c drivers/clk/qcom/*.c; do
-            [ -f "$f" ] || continue
-            sed -i 's/[[:space:]]*MDSS_PLL_ATRACE_.*(.*);/\/\/ &/' "$f"
-            sed -i 's/[[:space:]]*trace_mdss_pll_.*(.*);/\/\/ &/' "$f"
-          done
-
-          # ===== cam 路径修复 =====
-          CORE_H=techpack/camera/drivers/cam_req_mgr/cam_req_mgr_core.h
-          [ -f "$CORE_H" ] || cat > "$CORE_H" <<'EOF'
-          #ifndef CAM_REQ_MGR_CORE_H
-          #define CAM_REQ_MGR_CORE_H
-          struct cam_req_mgr_core_device;
-          struct cam_req_mgr_core_ctx;
-          #endif
-          EOF
-          CAM_TRACE=techpack/camera/drivers/cam_utils/cam_trace.h
-          [ -f "$CAM_TRACE" ] && sed -i 's|#include.*cam_req_mgr_core.h|#include "../cam_req_mgr/cam_req_mgr_core.h"|g' "$CAM_TRACE"
-
-          sed -i 's|#include "cam_cci_dev.h"|#include "../cam_cci/cam_cci_dev.h"|g' \
-            techpack/camera/drivers/cam_sensor_module/cam_sensor_io/cam_sensor_i2c.h 2>/dev/null || true
-
-          sed -i 's/__bad_copy_to();/do {} while (0);/' include/linux/thread_info.h 2>/dev/null || true
-
-          # ===== 配置自检 =====
-          echo "===== 关键配置自检 ====="
-          grep -iE '^CONFIG_.*(KSU|KERNELSU)|CONFIG_INPUT|CONFIG_TOUCHSCREEN|CONFIG_SPI|CONFIG_I2C' .config | sort -u || true
-          find -L drivers/kernelsu -name "*.c" | grep -q . || { echo "❌ KSU 驱动丢失"; exit 1; }
-          echo "======================="
-
-          # ===== 单次编译 Image.gz（不刷 DTB） =====
-          make ARCH=arm64 clean >/dev/null 2>&1 || true
+          grep -iE '^CONFIG_.*KSU|CONFIG_INPUT|CONFIG_TOUCHSCREEN|CONFIG_SPI|CONFIG_I2C' .config | sort -u || true
           make ARCH=arm64 -j$(nproc) Image.gz
           [ -f arch/arm64/boot/Image.gz ] || { echo "❌ Image.gz 未生成"; exit 1; }
           echo "✅ build done (Image.gz only)"
