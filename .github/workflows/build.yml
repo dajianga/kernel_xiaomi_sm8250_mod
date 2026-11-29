@@ -1,99 +1,84 @@
-name: Build lmi MIUI 4.19 SukiSU-Nova (NoSpoof)
+name: Build Kernel lmi SukiSU-Nova 4.19
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ android14-stable-mod ]
 
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 120
-
     steps:
       - name: Checkout kernel source
         uses: actions/checkout@v4
         with:
+          repository: 你的内核源仓库
           ref: android14-stable-mod
+          path: kernel
+          depth: 1
 
-      - name: Install build dependencies
+      - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex \
-            git gnupg gperf imagemagick libncurses5 libncurses5-dev \
-            libssl-dev libxml2-utils lzop pngcrush rsync schedtool \
-            squashfs-tools xsltproc zip zlib1g-dev libelf-dev \
-            gcc-aarch64-linux-gnu
+          sudo apt-get install -y bc bison flex libelf-dev libssl-dev libncurses-dev zip wget xz-utils git ccache
 
-      - name: Setup SukiSU-Nova
+      - name: Setup Proton Clang
         run: |
+          mkdir -p toolchain
+          cd toolchain
+          wget -O proton-clang.tar.xz "你的Proton-Clang下载链接"
+          tar -xf proton-clang.tar.xz
+          rm proton-clang.tar.xz
+          echo "$(pwd)/$(ls -d */ | head -1)/bin" >> $GITHUB_PATH
+
+      - name: Clone SukiSU-Nova
+        run: |
+          cd kernel
+          git clone --depth=1 https://github.com/SukiSU-Ultra/SukiSU-Nova.git kernelsu-src
+
+      - name: Patch and configure
+        run: |
+          cd kernel
           set -e
-          git config --global http.postBuffer 524288000
-          git config --global http.version HTTP/1.1
 
-          echo "=== 1. 克隆 SukiSU-Nova ==="
-          rm -rf kernelsu-src drivers/kernelsu
-          git clone --depth=1 https://github.com/SukiSU-Nova/SukiSU-Nova.git kernelsu-src
+          KSU_DIR="kernelsu-src/kernel"
+          [ -d "$KSU_DIR" ] || { echo "❌ 未找到 $KSU_DIR"; exit 1; }
 
-          echo "=== 2. 定位 KSU 源码目录 ==="
-          KSU_DIR=""
-          for p in kernelsu-src/kernel kernelsu-src/drivers/kernelsu kernelsu-src; do
-            if [ -f "$p/Kconfig" ] && [ -f "$p/Makefile" ]; then
-              KSU_DIR="$p"
-              break
-            fi
-          done
-          if [ -z "$KSU_DIR" ]; then
-            echo "❌ 未找到 Kconfig/Makefile"
-            find kernelsu-src -maxdepth 4 \( -name Kconfig -o -name Makefile \) | head -40
-            exit 1
-          fi
-          echo "KSU_DIR=$KSU_DIR"
+          echo "=== 1. 软链 drivers/kernelsu ==="
+          rm -rf drivers/kernelsu
+          ln -s "$(realpath "$KSU_DIR")" drivers/kernelsu
 
-          echo "=== 3. 软链 drivers/kernelsu ==="
-          ln -sfn "$(realpath "$KSU_DIR")" drivers/kernelsu
-
-          echo "=== 4. 提取主符号 ==="
-          MAIN=$(grep -m1 -oE '^[[:space:]]*config[[:space:]]+(KSU|KERNELSU)' "$KSU_DIR/Kconfig" | awk '{print $2}')
-          if [ -z "$MAIN" ]; then
-            echo "❌ 未找到主符号"
-            head -100 "$KSU_DIR/Kconfig"
-            exit 1
-          fi
+          echo "=== 2. 提取主符号 ==="
+          MAIN=$(grep -E '^config[[:space:]]+(KSU|KERNELSU)' "$KSU_DIR/Kconfig" | head -1 | awk '{print $2}')
+          [ -n "$MAIN" ] || { echo "❌ 未找到主符号"; head -100 "$KSU_DIR/Kconfig"; exit 1; }
           echo "MAIN=$MAIN"
 
-          echo "=== 5. 清理旧挂载 ==="
+          echo "=== 3. 清理旧挂载 ==="
           sed -i '/kernelsu\/Kconfig/d' Kconfig drivers/Kconfig 2>/dev/null || true
           sed -i '/obj-.*CONFIG_.*KSU.*kernelsu/d; /obj-.*CONFIG_.*KERNELSU.*kernelsu/d' drivers/Makefile 2>/dev/null || true
 
-          echo "=== 6. 挂载 Kconfig（drivers/Kconfig 的 endmenu 前）==="
+          echo "=== 4. 挂载 Kconfig ==="
           if grep -q '^endmenu' drivers/Kconfig; then
             sed -i '/^endmenu$/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
           else
-            cat >> drivers/Kconfig <<EOF
+            cat >> drivers/Kconfig <<'EOF'
 
-# SukiSU-Nova
-source "drivers/kernelsu/Kconfig"
-EOF
+          # SukiSU-Nova
+          source "drivers/kernelsu/Kconfig"
+          EOF
           fi
           printf 'obj-$(CONFIG_%s) += kernelsu/\n' "$MAIN" >> drivers/Makefile
 
-          echo "=== 7. 选 defconfig 并生成 .config ==="
+          echo "=== 5. 生成 .config ==="
           DEFCONFIG=""
           for d in vendor/lmi_defconfig lmi_defconfig vendor/kona_defconfig kona_defconfig; do
             [ -f "arch/arm64/configs/$d" ] && DEFCONFIG="$d" && break
           done
-          if [ -z "$DEFCONFIG" ]; then
-            echo "❌ 未找到 defconfig"
-            ls arch/arm64/configs/ | head -40
-            exit 1
-          fi
+          [ -n "$DEFCONFIG" ] || { echo "❌ 未找到 defconfig"; ls arch/arm64/configs/ | head -40; exit 1; }
           echo "DEFCONFIG=$DEFCONFIG"
           rm -f .config
           make ARCH=arm64 "$DEFCONFIG"
           [ -f .config ] || { echo "❌ make $DEFCONFIG 未生成 .config"; exit 1; }
 
-          echo "=== 8. 开启主符号 + KPM + 依赖 ==="
+          echo "=== 6. 开启 SukiSU 及依赖 ==="
           ./scripts/config --enable "$MAIN"
           ./scripts/config --enable KPM
           ./scripts/config --enable KALLSYMS
@@ -104,94 +89,46 @@ EOF
           ./scripts/config --enable OF
           ./scripts/config --enable MODULES
 
-          echo "=== 9. olddefconfig ==="
+          echo "=== 7. olddefconfig ==="
           make ARCH=arm64 olddefconfig 2>&1 | tee /tmp/olddefconfig.log
           RC=${PIPESTATUS[0]}
-          if [ "$RC" -ne 0 ]; then
-            echo "❌ olddefconfig rc=$RC"
-            tail -150 /tmp/olddefconfig.log
-            exit "$RC"
-          fi
+          [ "$RC" -eq 0 ] || { echo "❌ olddefconfig rc=$RC"; tail -150 /tmp/olddefconfig.log; exit "$RC"; }
 
-          echo "=== 10. 检查结果 ==="
-          grep -iE "^CONFIG_.*($MAIN|KSU|KERNELSU|KPM|KALLSYMS|KPROBES|EXT4_FS)" .config || true
-          if ! grep -qE "^CONFIG_$MAIN=y" .config; then
-            echo "❌ KSU 仍不可选，完整诊断："
-            echo "--- KSU Kconfig 全文头部 ---"
-            head -120 "$KSU_DIR/Kconfig"
-            echo "--- drivers/Kconfig 挂载附近 ---"
-            grep -n 'kernelsu' drivers/Kconfig || true
-            tail -20 drivers/Kconfig
-            echo "--- olddefconfig 完整日志 ---"
-            cat /tmp/olddefconfig.log
-            echo "--- 架构配置 ---"
-            grep -E 'CONFIG_(ARM64|64BIT|KPROBES|EXT4_FS)' .config || true
+          echo "=== 8. 自检 ==="
+          grep -E "^CONFIG_($MAIN|KPM|KPROBES|EXT4_FS|KALLSYMS|KALLSYMS_ALL)=" .config || true
+          grep -qE "^CONFIG_$MAIN=y" .config || {
+            echo "❌ KSU 仍不可选"
+            head -80 "$KSU_DIR/Kconfig"
+            grep -iE 'ksu|kpm|kprobes|ext4|error|warning' /tmp/olddefconfig.log | tail -80
             exit 1
-          fi
+          }
           find -L drivers/kernelsu -name "*.c" | grep -q . || { echo "❌ KSU 驱动 c 文件缺失"; exit 1; }
-          echo "✅ SukiSU-Nova 合入完成 ($MAIN=y, KPM=y, KPROBES=y, EXT4_FS=y)"
-
-      - name: Setup Proton Clang
-        run: |
-          wget -q https://github.com/kdrag0n/proton-clang/archive/refs/tags/20210522.tar.gz
-          tar -xf 20210522.tar.gz
-          ./proton-clang-20210522/bin/clang --version
+          echo "✅ SukiSU-Nova 配置完成"
 
       - name: Build kernel
         run: |
+          cd kernel
           set -e
-          export PATH="$PWD/proton-clang-20210522/bin:$PATH"
           export ARCH=arm64
           export CC=clang
           export CLANG_TRIPLE=aarch64-linux-gnu-
           export CROSS_COMPILE=aarch64-linux-gnu-
-          export KCFLAGS="-w"
-          export DTC_FLAGS="-f"
+          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+
+          which clang || { echo "❌ clang not found"; exit 1; }
+          clang --version | head -1
 
           echo "===== 关键配置自检 ====="
           grep -E "CONFIG_KSU|CONFIG_KPM|CONFIG_KPROBES|CONFIG_EXT4_FS|CONFIG_KALLSYMS" .config | sort -u || true
-          echo "======================="
 
-          # ===== 清理后正式编译 =====
           make ARCH=arm64 clean >/dev/null 2>&1 || true
           make ARCH=arm64 -j$(nproc) Image.gz
           make ARCH=arm64 -j$(nproc) arch/arm64/boot/dts/vendor/qcom/kona-v2.1-xrsrku4.dtb || true
 
-          # ===== 合成 Image.gz-dtb =====
           if [ -f arch/arm64/boot/Image.gz ] && [ -f arch/arm64/boot/dts/vendor/qcom/kona-v2.1-xrsrku4.dtb ]; then
             cat arch/arm64/boot/Image.gz arch/arm64/boot/dts/vendor/qcom/kona-v2.1-xrsrku4.dtb > arch/arm64/boot/Image.gz-dtb
             echo "✅ 已合成 Image.gz-dtb ($(du -h arch/arm64/boot/Image.gz-dtb | cut -f1))"
           else
             echo "⚠️ 未找到 dtb，仅使用 Image.gz"
           fi
-          echo "✅ build done"
-
-      - name: Package AnyKernel3
-        run: |
-          set -e
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3
-          cd AnyKernel3
-          rm -rf .git README.md .github
-          if [ -f ../arch/arm64/boot/Image.gz-dtb ]; then
-            cp ../arch/arm64/boot/Image.gz-dtb .
-          elif [ -f ../arch/arm64/boot/Image.gz ]; then
-            cp ../arch/arm64/boot/Image.gz .
-          else
-            echo "❌ 内核镜像未生成，打包终止"
-            exit 1
-          fi
-          [ -f ../arch/arm64/boot/dts/vendor/qcom/kona-v2.1-xrsrku4.dtb ] && \
-            cp ../arch/arm64/boot/dts/vendor/qcom/kona-v2.1-xrsrku4.dtb ./dtb
-          sed -i 's/^kernel.string=.*/kernel.string=lmi-SukiSU-Nova-4.19-MIUI-NoSpoof/' anykernel.sh
-          sed -i 's/^do.devicecheck=.*/do.devicecheck=0/' anykernel.sh
-          zip -r9 ../Kernel_lmi_SukiSU_Nova_4.19_MIUI_nospoof.zip . -x '*placeholder'
-          cd ..
-          ls -lh Kernel_lmi_SukiSU_Nova_4.19_MIUI_nospoof.zip
-          [ -s Kernel_lmi_SukiSU_Nova_4.19_MIUI_nospoof.zip ] || exit 1
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Kernel_lmi_SukiSU_Nova_4.19_MIUI_nospoof
-          path: Kernel_lmi_SukiSU_Nova_4.19_MIUI_nospoof.zip
-          if-no-files-found: error
+          echo
