@@ -112,8 +112,7 @@ jobs:
           sed -i 's/int ret;/int ret = 0;/' techpack/audio/asoc/codecs/cs35141/vm_adsp.c 2>/dev/null || true
           sed -i 's/int port_idx;/int port_idx = 0;/' techpack/audio/dsp/q6adm.c 2>/dev/null || true
 
-          # ===== clk-debug / uebug / debugcc 彻底处理 =====
-          : > drivers/clk/qcom/clk-debug.c 2>/dev/null || true
+          # ===== clk-debug / uebug / debugcc 彻底处理（含完整 stub） =====
           : > drivers/clk/qcom/debugcc-kona.c 2>/dev/null || true
           cat > drivers/clk/qcom/clk-uebug.c <<'EOF'
           #include <linux/clk-provider.h>
@@ -135,12 +134,17 @@ jobs:
           const struct clk_ops clk_debug_mux_ops = {};
           void __iomem *map_debug_bases(struct platform_device *pdev, const char *name, int index) { return NULL; }
           int clk_debug_measure_register(struct clk_hw *hw) { return 0; }
+          int clk_debug_measure_add(struct clk *clk, void *data) { return 0; }
+          int clk_debug_bus_vote(struct clk *clk, int enable) { return 0; }
           EXPORT_SYMBOL(clk_debug_mux_ops);
           EXPORT_SYMBOL(map_debug_bases);
           EXPORT_SYMBOL(clk_debug_measure_register);
+          EXPORT_SYMBOL(clk_debug_measure_add);
+          EXPORT_SYMBOL(clk_debug_bus_vote);
           EOF
-          sed -i -E 's/^[[:space:]]*(obj-y|obj-m)[[:space:]]*\+?=[^#]*(clk-debug|clk-uebug|debugcc-kona)[^#]*/#&/' drivers/clk/qcom/Makefile 2>/dev/null || true
-          sed -i -E 's/^[[:space:]]*(obj-y|obj-m)[[:space:]]*\+?=[^#]*clk-dummy[^#]*/#&/' drivers/clk/qcom/Makefile 2>/dev/null || true
+          sed -i -E 's/^[[:space:]]*(obj-y|obj-m)[[:space:]]*\+?=[^#]*(clk-uebug|debugcc-kona)[^#]*/#&/' drivers/clk/qcom/Makefile 2>/dev/null || true
+          grep -q 'clk-debug.o' drivers/clk/qcom/Makefile 2>/dev/null || \
+            echo 'obj-y += clk-debug.o' >> drivers/clk/qcom/Makefile
 
           # ===== trace 头空宏（含 lock_start） =====
           cat > drivers/clk/qcom/trace.h <<'EOF'
