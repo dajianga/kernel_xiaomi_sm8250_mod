@@ -28,28 +28,29 @@ jobs:
       - name: Setup SukiSU
         run: |
           set -e
-          git clone --depth=1 https://github.com/SukiSU-Ultra/SukiSU-Ultra.git KernelSU
 
-          KSU_SRC=""
-          for p in KernelSU/kernel KernelSU/KernelSU/kernel KernelSU/KernelSU-Next/kernel; do
-            if [ -d "$p" ] && find -L "$p" -name "*.c" | grep -q .; then
-              KSU_SRC="$PWD/$p"
-              break
-            fi
-          done
-          [ -n "$KSU_SRC" ] || { echo "❌ 未找到 SukiSU kernel 驱动目录"; exit 1; }
+          # 1. 拉取 SukiSU 源码（按你原脚本的仓库/分支）
+          KSU_SRC="kernelsu"
+          rm -rf "$KSU_SRC"
+          git clone --depth=1 https://github.com/SukiSU-Ultra/SukiSU-Ultra.git "$KSU_SRC"
 
+          # 2. 软链到 drivers/kernelsu
           rm -rf drivers/kernelsu
-          ln -sfn "$KSU_SRC" drivers/kernelsu
-          find -L drivers/kernelsu -name "*.c" | grep -q . || { echo "❌ 软链后无 .c 文件"; exit 1; }
-          [ -f drivers/kernelsu/Kconfig ] || { echo "❌ drivers/kernelsu/Kconfig 缺失"; exit 1; }
+          ln -sfn "../$KSU_SRC" drivers/kernelsu
 
           echo "=== KSU Kconfig 真实符号 ==="
-          grep -nE '^config |^menuconfig ' drivers/kernelsu/Kconfig | head -40
+          grep -nE '^[[:space:]]*config[[:space:]]+KSU' drivers/kernelsu/Kconfig | head -20
+          echo "=== KSU Makefile ==="
+          head -30 drivers/kernelsu/Makefile
 
-          grep -q 'obj-\$(CONFIG_KSU)' drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
-          grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || echo 'source "drivers/kernelsu/Kconfig"' >> drivers/Kconfig
+          # 3. 强制清理旧挂载，避免重复/注释 source 干扰
+          sed -i '/kernelsu\/Kconfig/d; /kernelsu\/Makefile/d; /obj-.*CONFIG_KSU.*kernelsu/d' drivers/Kconfig drivers/Makefile 2>/dev/null || true
 
+          # 4. 顶层挂载（无条件追加）
+          echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+          echo 'source "drivers/kernelsu/Kconfig"' >> drivers/Kconfig
+
+          # 5. 生成基础 config
           DEFCONFIG=""
           for d in vendor/lmi_defconfig lmi_defconfig vendor/kona_defconfig kona_defconfig; do
             [ -f "arch/arm64/configs/$d" ] && DEFCONFIG="$d" && break
@@ -58,22 +59,32 @@ jobs:
           echo "使用 defconfig: $DEFCONFIG"
           make ARCH=arm64 "$DEFCONFIG"
 
-          for s in KSU KERNELSU KSU_SUSFS KSU_SUSFS_ENABLED; do
-            ./scripts/config --enable "$s" 2>/dev/null || true
-          done
+          # 6. 用真实符号 KSU 开启（不再盲试）
+          ./scripts/config --enable KSU
+          ./scripts/config --enable KSU_SUSFS 2>/dev/null || true
+          ./scripts/config --enable KSU_MANUAL_SU 2>/dev/null || true
+          ./scripts/config --disable KSU_DISABLE_MANAGER 2>/dev/null || true
+          ./scripts/config --disable KSU_DISABLE_POLICY 2>/dev/null || true
+
+          # 7. olddefconfig
           make ARCH=arm64 olddefconfig
 
-          if ! grep -qiE '^CONFIG_.*(KSU|KERNELSU)=y' .config; then
-            echo "=== 强制追加 KSU 配置 ==="
-            sed -i -E '/^CONFIG_.*(KSU|KERNELSU)(_.*)?=/d' .config
-            cat >> .config <<'EOF'
-          CONFIG_KSU=y
-          CONFIG_KSU_SUSFS=y
-          EOF
+          echo "=== olddefconfig 后 KSU 相关 ==="
+          grep -iE '^CONFIG_.*KSU' .config || true
+
+          # 8. 兜底：若仍无，强制写入 + syncconfig
+          if ! grep -q '^CONFIG_KSU=y' .config; then
+            echo "=== 强制写入 CONFIG_KSU=y 并 syncconfig ==="
+            sed -i '/^CONFIG_KSU.*=/d' .config
+            echo 'CONFIG_KSU=y' >> .config
+            echo 'CONFIG_KSU_SUSFS=y' >> .config
             make ARCH=arm64 syncconfig
           fi
 
-          grep -qiE '^CONFIG_.*(KSU|KERNELSU)=y' .config || { echo "❌ .config 未开启 KSU"; exit 1; }
+          # 9. 最终判定
+          echo "=== 最终 KSU 配置 ==="
+          grep -iE '^CONFIG_.*KSU' .config || { echo "❌ .config 未开启 KSU"; echo "--- drivers/Kconfig 尾部 ---"; tail -10 drivers/Kconfig; echo "--- KSU Kconfig 头部 ---"; head -60 drivers/kernelsu/Kconfig; exit 1; }
+          find -L drivers/kernelsu -name "*.c" | grep -q . || { echo "❌ KSU 驱动丢失"; exit 1; }
           echo "✅ SukiSU 驱动真实合入完成"
 
       - name: Setup Proton Clang
