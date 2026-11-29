@@ -41,19 +41,15 @@ jobs:
 
           rm -rf drivers/kernelsu
           ln -sfn "$KSU_SRC" drivers/kernelsu
+          find -L drivers/kernelsu -name "*.c" | grep -q . || { echo "❌ 软链后无 .c 文件"; exit 1; }
+          [ -f drivers/kernelsu/Kconfig ] || { echo "❌ drivers/kernelsu/Kconfig 缺失"; exit 1; }
 
-          echo "=== KSU 目录结构 ==="
-          find -L drivers/kernelsu -maxdepth 2 \( -name "Kconfig*" -o -name "Makefile" \) | head -20
-          echo "=== KSU Kconfig 头部符号 ==="
-          head -60 drivers/kernelsu/Kconfig 2>/dev/null || head -60 drivers/kernelsu/Kconfig*
-          echo "=== KSU Makefile 头部 ==="
-          head -40 drivers/kernelsu/Makefile
+          echo "=== KSU Kconfig 真实符号 ==="
+          grep -nE '^config |^menuconfig ' drivers/kernelsu/Kconfig | head -40
 
-          # 顶层挂载（注意去重）
           grep -q 'obj-\$(CONFIG_KSU)' drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
           grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || echo 'source "drivers/kernelsu/Kconfig"' >> drivers/Kconfig
 
-          # 生成基础 config
           DEFCONFIG=""
           for d in vendor/lmi_defconfig lmi_defconfig vendor/kona_defconfig kona_defconfig; do
             [ -f "arch/arm64/configs/$d" ] && DEFCONFIG="$d" && break
@@ -62,24 +58,14 @@ jobs:
           echo "使用 defconfig: $DEFCONFIG"
           make ARCH=arm64 "$DEFCONFIG"
 
-          # 用 scripts/config 开启（若符号存在则生效）
-          ./scripts/config --enable KSU || true
-          ./scripts/config --enable KSU_SUSFS || true
+          for s in KSU KERNELSU KSU_SUSFS KSU_SUSFS_ENABLED; do
+            ./scripts/config --enable "$s" 2>/dev/null || true
+          done
           make ARCH=arm64 olddefconfig
 
-          echo "=== olddefconfig 后 KSU 相关 ==="
-          grep -iE '^CONFIG_.*KSU' .config || true
-          grep -iE 'ksu' drivers/kernelsu/Kconfig | head -20 || true
-
-          # 终极兜底：若仍无，直接 patch 顶层 Kconfig + 强制写 .config 后 syncconfig
-          if ! grep -q '^CONFIG_KSU=y' .config; then
-            echo "=== 强制顶层 Kconfig 直挂 ==="
-            cat >> drivers/Kconfig <<'EOF'
-          menu "Kernelsu Ultra"
-          source "drivers/kernelsu/Kconfig"
-          endmenu
-          EOF
-            sed -i '/^CONFIG_KSU=/d; /^CONFIG_KSU_SUSFS=/d' .config
+          if ! grep -qiE '^CONFIG_.*(KSU|KERNELSU)=y' .config; then
+            echo "=== 强制追加 KSU 配置 ==="
+            sed -i -E '/^CONFIG_.*(KSU|KERNELSU)(_.*)?=/d' .config
             cat >> .config <<'EOF'
           CONFIG_KSU=y
           CONFIG_KSU_SUSFS=y
@@ -87,11 +73,9 @@ jobs:
             make ARCH=arm64 syncconfig
           fi
 
-          echo "=== 最终 KSU 配置 ==="
-          grep -iE '^CONFIG_.*KSU' .config || { echo "❌ .config 未开启 KSU"; exit 1; }
+          grep -qiE '^CONFIG_.*(KSU|KERNELSU)=y' .config || { echo "❌ .config 未开启 KSU"; exit 1; }
           echo "✅ SukiSU 驱动真实合入完成"
-          
-          
+
       - name: Setup Proton Clang
         run: |
           wget -q https://github.com/kdrag0n/proton-clang/archive/refs/tags/20210522.tar.gz
@@ -109,7 +93,7 @@ jobs:
           export KCFLAGS="-w"
           export DTC_FLAGS="-f"
 
-          cp arch/arm64/configs/lmi_stock-defconfig arch/arm64/configs/lmi_stock_defconfig
+          cp arch/arm64/configs/lmi_stock-defconfig arch/arm64/configs/lmi_stock_defconfig 2>/dev/null || true
           make ARCH=arm64 lmi_stock_defconfig
 
           scripts/config --enable CONFIG_KSU
@@ -196,7 +180,7 @@ jobs:
           grep -q 'clk-debug.o' drivers/clk/qcom/Makefile 2>/dev/null || \
             echo 'obj-y += clk-debug.o' >> drivers/clk/qcom/Makefile
 
-          # ===== trace 头空宏（含 lock_start） =====
+          # ===== trace 头空宏 =====
           cat > drivers/clk/qcom/trace.h <<'EOF'
           #ifndef __CLK_QCOM_TRACE_H
           #define __CLK_QCOM_TRACE_H
@@ -224,88 +208,43 @@ jobs:
           #endif
           EOF
 
-          # ===== trace 调用点全目录注释 =====
+          # ===== trace 调用点注释 =====
           QVR=drivers/hid/hid-qvr.c
-          if [ -f "$QVR" ]; then
-            sed -i 's/[[:space:]]*trace_qvr_recv_sensor(.*);/\/\/ &/' "$QVR"
-            sed -i 's/[[:space:]]*trace_qvr_send_package(.*);/\/\/ &/' "$QVR"
-          fi
+          [ -f "$QVR" ] && sed -i 's/[[:space:]]*trace_qvr_.*(.*);/\/\/ &/' "$QVR"
           for f in techpack/display/pll/*.c drivers/clk/qcom/*.c; do
             [ -f "$f" ] || continue
-            sed -i 's/[[:space:]]*MDSS_PLL_ATRACE_BEGIN(.*);/\/\/ &/' "$f"
-            sed -i 's/[[:space:]]*MDSS_PLL_ATRACE_END(.*);/\/\/ &/' "$f"
+            sed -i 's/[[:space:]]*MDSS_PLL_ATRACE_.*(.*);/\/\/ &/' "$f"
             sed -i 's/[[:space:]]*trace_mdss_pll_.*(.*);/\/\/ &/' "$f"
           done
-          grep -rl --include='*.c' --include='*.h' \
-            -e 'trace_cam_icp_fw_dbg' -e 'trace_cam_context_state' -e 'trace_cam_req_mgr_pkt' \
-            techpack/camera 2>/dev/null | while read -r f; do
-            sed -i 's/[[:space:]]*trace_cam_icp_fw_dbg(.*);/\/\/ &/' "$f"
-            sed -i 's/[[:space:]]*trace_cam_context_state(.*);/\/\/ &/' "$f"
-            sed -i 's/[[:space:]]*trace_cam_req_mgr_pkt(.*);/\/\/ &/' "$f"
-          done
-          CICP=techpack/camera/drivers/cam_icp/icp_hw/icp_hw_mgr/cam_icp_hw_mgr.c
-          if [ -f "$CICP" ]; then
-            grep -q '#include "cam_context.h"' "$CICP" || sed -i '1i #include "cam_context.h"' "$CICP"
-            sed -i '/^#define trace_cam_icp_fw_dbg/d' "$CICP"
-            sed -i '/^#define CAM_CTX_ACQUIRED/d' "$CICP"
-          fi
-          sed -i 's/cam_context_buf_done_from_hw(ctx,/cam_context_buf_done_from_hw((struct cam_context *)ctx,/' \
-            techpack/camera/drivers/cam_cust/cam_custom_context.c 2>/dev/null || true
 
-          # ===== cam_req_mgr_core.h 路径修复 =====
+          # ===== cam 路径修复 =====
           CORE_H=techpack/camera/drivers/cam_req_mgr/cam_req_mgr_core.h
-          if [ ! -f "$CORE_H" ]; then
-            cat > "$CORE_H" <<'EOF'
+          [ -f "$CORE_H" ] || cat > "$CORE_H" <<'EOF'
           #ifndef CAM_REQ_MGR_CORE_H
           #define CAM_REQ_MGR_CORE_H
           struct cam_req_mgr_core_device;
           struct cam_req_mgr_core_ctx;
           #endif
           EOF
-          fi
           CAM_TRACE=techpack/camera/drivers/cam_utils/cam_trace.h
-          if [ -f "$CAM_TRACE" ]; then
-            sed -i 's|#include "cam_req_mgr_core.h"|#include "../cam_req_mgr/cam_req_mgr_core.h"|g' "$CAM_TRACE"
-            sed -i 's|#include <cam_req_mgr_core.h>|#include "../cam_req_mgr/cam_req_mgr_core.h"|g' "$CAM_TRACE"
-          fi
-          for mkf in techpack/camera/drivers/cam_utils/Makefile techpack/camera/drivers/cam_req_mgr/Makefile; do
-            [ -f "$mkf" ] && grep -q 'ccflags-y.*cam_req_mgr' "$mkf" || \
-              echo 'ccflags-y += -I$(srctree)/$(src)/../cam_req_mgr' >> "$mkf" 2>/dev/null || true
-          done
+          [ -f "$CAM_TRACE" ] && sed -i 's|#include.*cam_req_mgr_core.h|#include "../cam_req_mgr/cam_req_mgr_core.h"|g' "$CAM_TRACE"
 
-          # ===== cam_cci_dev.h 路径修复 =====
           sed -i 's|#include "cam_cci_dev.h"|#include "../cam_cci/cam_cci_dev.h"|g' \
             techpack/camera/drivers/cam_sensor_module/cam_sensor_io/cam_sensor_i2c.h 2>/dev/null || true
-          grep -q 'ccflags-y.*-I\$(srctree).*cam_cci' techpack/camera/drivers/cam_sensor_module/cam_cci/Makefile 2>/dev/null || \
-            echo 'ccflags-y += -I$(srctree)/$(src)' >> techpack/camera/drivers/cam_sensor_module/cam_cci/Makefile 2>/dev/null || true
 
-          # ===== IPA __bad_copy_to 兜底 =====
           sed -i 's/__bad_copy_to();/do {} while (0);/' include/linux/thread_info.h 2>/dev/null || true
 
           # ===== 配置自检 =====
           echo "===== 关键配置自检 ====="
-          grep -E "CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_INPUT|CONFIG_TOUCHSCREEN|CONFIG_SPI|CONFIG_I2C" .config | sort -u || true
-          find drivers/kernelsu -name "*.c" | grep -q . || { echo "❌ KSU 驱动丢失"; exit 1; }
+          grep -iE '^CONFIG_.*(KSU|KERNELSU)|CONFIG_INPUT|CONFIG_TOUCHSCREEN|CONFIG_SPI|CONFIG_I2C' .config | sort -u || true
+          find -L drivers/kernelsu -name "*.c" | grep -q . || { echo "❌ KSU 驱动丢失"; exit 1; }
           echo "======================="
 
+          # ===== 单次编译 Image.gz（不刷 DTB） =====
           make ARCH=arm64 clean >/dev/null 2>&1 || true
           make ARCH=arm64 -j$(nproc) Image.gz
-          make ARCH=arm64 -j$(nproc) arch/arm64/boot/dts/vendor/qcom/kona-v2.1-xrsrku4.dtb || true
+          [ -f arch/arm64/boot/Image.gz ] || { echo "❌ Image.gz 未生成"; exit 1; }
           echo "✅ build done (Image.gz only)"
-
-          # ===== 清理后正式编译 =====
-          make ARCH=arm64 clean >/dev/null 2>&1 || true
-          make ARCH=arm64 -j$(nproc) Image.gz
-          make ARCH=arm64 -j$(nproc) arch/arm64/boot/dts/vendor/qcom/kona-v2.1-xrsrku4.dtb || true
-
-          # ===== 合成 Image.gz-dtb =====
-          if [ -f arch/arm64/boot/Image.gz ] && [ -f arch/arm64/boot/dts/vendor/qcom/kona-v2.1-xrsrku4.dtb ]; then
-            cat arch/arm64/boot/Image.gz arch/arm64/boot/dts/vendor/qcom/kona-v2.1-xrsrku4.dtb > arch/arm64/boot/Image.gz-dtb
-            echo "✅ 已合成 Image.gz-dtb ($(du -h arch/arm64/boot/Image.gz-dtb | cut -f1))"
-          else
-            echo "⚠️ 未找到 dtb，仅使用 Image.gz"
-          fi
-          echo "✅ build done"
 
       - name: Package AnyKernel3
         run: |
@@ -313,7 +252,6 @@ jobs:
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3
           cd AnyKernel3
           rm -rf .git README.md .github
-          [ -f ../arch/arm64/boot/Image.gz ] || { echo "❌ Image.gz 未生成"; exit 1; }
           cp ../arch/arm64/boot/Image.gz .
           sed -i 's/^kernel.string=.*/kernel.string=lmi-SukiSU-Ultra-4.19-MIUI-NoSpoof/' anykernel.sh
           sed -i 's/^do.devicecheck=.*/do.devicecheck=0/' anykernel.sh
