@@ -43,12 +43,22 @@ jobs:
           ln -sfn "$KSU_SRC" drivers/kernelsu
 
           echo "=== drivers/kernelsu 递归校验 ==="
-          ls -la drivers/kernelsu | head -20
           find -L drivers/kernelsu -name "*.c" | head -10
           find -L drivers/kernelsu -name "*.c" | grep -q . || { echo "❌ 软链后仍无 .c"; exit 1; }
+          [ -f drivers/kernelsu/Kconfig ] || { echo "❌ drivers/kernelsu/Kconfig 缺失"; exit 1; }
+          [ -f drivers/kernelsu/Makefile ] || { echo "❌ drivers/kernelsu/Makefile 缺失"; exit 1; }
 
           grep -q 'obj-\$(CONFIG_KSU)' drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
           grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || echo 'source "drivers/kernelsu/Kconfig"' >> drivers/Kconfig
+
+          # 先生成初始 .config（按你实际 defconfig 名选）
+          DEFCONFIG=""
+          for d in vendor/lmi_defconfig lmi_defconfig vendor/kona_defconfig kona_defconfig; do
+            [ -f "arch/arm64/configs/$d" ] && DEFCONFIG="$d" && break
+          done
+          [ -n "$DEFCONFIG" ] || { echo "❌ 未找到 lmi/kona defconfig"; exit 1; }
+          echo "使用 defconfig: $DEFCONFIG"
+          make ARCH=arm64 "$DEFCONFIG"
 
           ./scripts/config --enable KSU
           ./scripts/config --enable KSU_SUSFS || true
