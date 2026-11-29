@@ -28,34 +28,41 @@ jobs:
       - name: Setup SukiSU
         run: |
           set -e
-          KSU_SRC=kernelsu-src
+
+          KSU_SRC="kernelsu-src"
+          KSU_DIR="$KSU_SRC/kernel"
+
+          # 1. 克隆
           rm -rf "$KSU_SRC" drivers/kernelsu
           git clone --depth=1 https://github.com/SukiSU-Ultra/SukiSU-Ultra.git "$KSU_SRC"
 
-          # 实际源码在 kernelsu-src/kernel
-          [ -f "$KSU_SRC/kernel/Kconfig" ] || { echo "❌ 未找到 $KSU_SRC/kernel/Kconfig"; find "$KSU_SRC" -maxdepth 3 -name Kconfig; exit 1; }
-          ln -sfn "../$KSU_SRC/kernel" drivers/kernelsu
+          # 2. 定位真实 Kconfig/Makefile
+          [ -f "$KSU_DIR/Makefile" ] && [ -f "$KSU_DIR/Kconfig" ] || {
+            echo "❌ 未找到 SukiSU Kconfig/Makefile，目录如下："
+            find "$KSU_SRC" -maxdepth 3 \( -name Kconfig -o -name Makefile \) | head -30
+            exit 1
+          }
 
-          echo "=== KSU Kconfig 主符号 ==="
-          grep -nE '^[[:space:]]*config[[:space:]]+(KSU|KERNELSU)' drivers/kernelsu/Kconfig | head -20 || true
-          echo "=== KSU Makefile 头部 ==="
-          head -30 drivers/kernelsu/Makefile
+          # 3. 软链
+          ln -sfn "../$KSU_DIR" drivers/kernelsu
+          ls -l drivers/kernelsu
 
-          # 清旧挂载
-          sed -i '/kernelsu\/Kconfig/d; /obj-.*\(CONFIG_KSU\|CONFIG_KERNELSU\).*kernelsu/d' drivers/Kconfig drivers/Makefile 2>/dev/null || true
+          # 4. 主符号探测（Kconfig 里明确 depends on KSU）
+          MAIN=$(grep -m1 -oE '^[[:space:]]*config[[:space:]]+(KSU|KERNELSU)' "$KSU_DIR/Kconfig" | awk '{print $2}')
+          [ -n "$MAIN" ] || { echo "❌ Kconfig 未找到 KSU/KERNELSU 主符号"; head -80 "$KSU_DIR/Kconfig"; exit 1; }
+          echo "主符号: $MAIN"
 
-          # 顶层挂载（Kconfig 插到 endmenu 前）
-          awk '
-            /^endmenu/ && !done {
-              print "source \"drivers/kernelsu/Kconfig\""
-              done=1
-            }
-            {print}
-          ' drivers/Kconfig > drivers/Kconfig.tmp && mv drivers/Kconfig.tmp drivers/Kconfig
-          echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
-          echo 'obj-$(CONFIG_KERNELSU) += kernelsu/' >> drivers/Makefile
+          # 5. 清理历史挂载（顶层 Kconfig + drivers）
+          sed -i '/kernelsu\/Kconfig/d' Kconfig drivers/Kconfig 2>/dev/null || true
+          sed -i '/obj-.*CONFIG_.*KSU.*kernelsu/d; /obj-.*CONFIG_.*KERNELSU.*kernelsu/d' drivers/Makefile 2>/dev/null || true
 
-          # defconfig
+          # 6. 顶层挂载（避开 drivers/Kconfig 的 endmenu）
+          echo '' >> Kconfig
+          echo '# SukiSU-Ultra' >> Kconfig
+          echo 'source "drivers/kernelsu/Kconfig"' >> Kconfig
+          printf 'obj-$(CONFIG_%s) += kernelsu/\n' "$MAIN" >> drivers/Makefile
+
+          # 7. defconfig
           DEFCONFIG=""
           for d in vendor/lmi_defconfig lmi_defconfig vendor/kona_defconfig kona_defconfig; do
             [ -f "arch/arm64/configs/$d" ] && DEFCONFIG="$d" && break
@@ -64,40 +71,33 @@ jobs:
           echo "使用 defconfig: $DEFCONFIG"
           make ARCH=arm64 "$DEFCONFIG"
 
-          # 自动识别主符号并开启（不依赖硬编码）
-          MAIN=$(grep -oE '^[[:space:]]*config[[:space:]]+(KSU|KERNELSU)' drivers/kernelsu/Kconfig | awk '{print $2}' | head -1)
-          echo "检测到主符号: $MAIN"
-          [ -n "$MAIN" ] || { echo "❌ 未识别到 KSU/KERNELSU 主符号"; exit 1; }
+          # 8. 只动主符号，不碰子选项
           ./scripts/config --enable "$MAIN"
 
-          # 可选子项：存在才开/关
-          for s in KSU_SUSFS KSU_MANUAL_SU; do
-            grep -qE "^[[:space:]]*config[[:space:]]+$s" drivers/kernelsu/Kconfig && ./scripts/config --enable "$s" || true
-          done
-          for s in KSU_DISABLE_MANAGER KSU_DISABLE_POLICY KSU_X86_PATCH_SYSCALL_DISPATCHER; do
-            grep -qE "^[[:space:]]*config[[:space:]]+$s" drivers/kernelsu/Kconfig && ./scripts/config --disable "$s" || true
-          done
+          # 9. olddefconfig（带详细输出，失败直接暴露）
+          make ARCH=arm64 V=1 olddefconfig 2>&1 | tee /tmp/olddefconfig.log
+          echo "=== olddefconfig 后 ==="
+          grep -iE "^CONFIG_.*($MAIN|KSU|KERNELSU)" .config || true
 
-          make ARCH=arm64 olddefconfig
-          echo "=== olddefconfig 后 KSU 相关 ==="
-          grep -iE '^CONFIG_.*(KSU|KERNELSU)' .config || true
-
-          # 兜底：主符号仍未 y 则强制写
-          if ! grep -qE "^CONFIG_($MAIN)=y" .config; then
+          # 10. 兜底强制写入 + syncconfig
+          if ! grep -qE "^CONFIG_$MAIN=y" .config; then
             echo "=== 强制写入 $MAIN=y 并 syncconfig ==="
             sed -i "/^CONFIG_$MAIN.*=/d" .config
             echo "CONFIG_$MAIN=y" >> .config
-            make ARCH=arm64 syncconfig
+            make ARCH=arm64 syncconfig 2>&1 | tee /tmp/syncconfig.log
           fi
 
-          grep -qE "^CONFIG_($MAIN)=y" .config || {
+          grep -qE "^CONFIG_$MAIN=y" .config || {
             echo "❌ .config 仍未开启 $MAIN"
-            echo "--- drivers/Kconfig 挂载处 ---"
-            grep -n 'kernelsu\|endmenu' drivers/Kconfig | tail -10
-            echo "--- KSU Kconfig 头部 ---"
-            head -80 drivers/kernelsu/Kconfig
+            echo "--- 顶层 Kconfig 尾部 ---"
+            tail -10 Kconfig
+            echo "--- drivers/Makefile 尾部 ---"
+            tail -10 drivers/Makefile
+            echo "--- olddefconfig 错误片段 ---"
+            grep -iE "error|warning:.*ksu|unknown symbol|endmenu" /tmp/olddefconfig.log | tail -20 || true
             exit 1
           }
+
           find -L drivers/kernelsu -name "*.c" | grep -q . || { echo "❌ KSU 驱动丢失"; exit 1; }
           echo "✅ SukiSU 驱动真实合入完成 ($MAIN=y)"
 
