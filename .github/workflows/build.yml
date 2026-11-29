@@ -28,11 +28,11 @@ jobs:
       - name: Setup SukiSU
         run: |
           set -e
-          git clone --depth=1 https://github.com/SukiSU-Ultra/SukiSU-Ultra KernelSU
+          git clone --depth=1 https://github.com/SukiSU-Ultra/SukiSU-Ultra.git KernelSU
 
           KSU_SRC=""
           for p in KernelSU/kernel KernelSU/KernelSU/kernel KernelSU/KernelSU-Next/kernel; do
-            if [ -d "$p" ] && find "$p" -name "*.c" | grep -q .; then
+            if [ -d "$p" ] && find -L "$p" -name "*.c" | grep -q .; then
               KSU_SRC="$PWD/$p"
               break
             fi
@@ -42,10 +42,10 @@ jobs:
           rm -rf drivers/kernelsu
           ln -sfn "$KSU_SRC" drivers/kernelsu
 
-          echo "=== drivers/kernelsu 校验 ==="
+          echo "=== drivers/kernelsu 递归校验 ==="
           ls -la drivers/kernelsu | head -20
-          find drivers/kernelsu -name "*.c" | head -10
-          find drivers/kernelsu -name "*.c" | grep -q . || { echo "❌ 软链后仍无 .c"; exit 1; }
+          find -L drivers/kernelsu -name "*.c" | head -10
+          find -L drivers/kernelsu -name "*.c" | grep -q . || { echo "❌ 软链后仍无 .c"; exit 1; }
 
           grep -q 'obj-\$(CONFIG_KSU)' drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
           grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || echo 'source "drivers/kernelsu/Kconfig"' >> drivers/Kconfig
