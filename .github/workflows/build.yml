@@ -33,7 +33,8 @@ jobs:
           KSU_SRC=""
           for p in KernelSU/kernel KernelSU/KernelSU/kernel KernelSU/KernelSU-Next/kernel; do
             if [ -d "$p" ] && find -L "$p" -name "*.c" | grep -q .; then
-              KSU_SRC="$PWD/$p"; break
+              KSU_SRC="$PWD/$p"
+              break
             fi
           done
           [ -n "$KSU_SRC" ] || { echo "❌ 未找到 SukiSU kernel 驱动目录"; exit 1; }
@@ -41,15 +42,14 @@ jobs:
           rm -rf drivers/kernelsu
           ln -sfn "$KSU_SRC" drivers/kernelsu
 
-          echo "=== 驱动校验 ==="
-          find -L drivers/kernelsu -name "*.c" | head -5
-          find -L drivers/kernelsu -name "*.c" | grep -q . || exit 1
-          echo "=== KSU Kconfig 头部 ==="
-          head -40 drivers/kernelsu/Kconfig
+          echo "=== KSU 目录结构 ==="
+          find -L drivers/kernelsu -maxdepth 2 \( -name "Kconfig*" -o -name "Makefile" \) | head -20
+          echo "=== KSU Kconfig 头部符号 ==="
+          head -60 drivers/kernelsu/Kconfig 2>/dev/null || head -60 drivers/kernelsu/Kconfig*
           echo "=== KSU Makefile 头部 ==="
-          head -20 drivers/kernelsu/Makefile
+          head -40 drivers/kernelsu/Makefile
 
-          # 确保入口存在且不重复
+          # 顶层挂载（注意去重）
           grep -q 'obj-\$(CONFIG_KSU)' drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
           grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || echo 'source "drivers/kernelsu/Kconfig"' >> drivers/Kconfig
 
@@ -62,16 +62,23 @@ jobs:
           echo "使用 defconfig: $DEFCONFIG"
           make ARCH=arm64 "$DEFCONFIG"
 
-          # 直接追加强制配置（绕过 scripts/config 对未知符号的静默忽略）
-          cat >> .config <<'EOF'
-          CONFIG_KSU=y
-          CONFIG_KSU_SUSFS=y
-          EOF
-
-          # olddefconfig 会按 Kconfig 重新规整；若 Kconfig 未接入会被清掉，故再检查
+          # 用 scripts/config 开启（若符号存在则生效）
+          ./scripts/config --enable KSU || true
+          ./scripts/config --enable KSU_SUSFS || true
           make ARCH=arm64 olddefconfig
+
+          echo "=== olddefconfig 后 KSU 相关 ==="
+          grep -iE '^CONFIG_.*KSU' .config || true
+          grep -iE 'ksu' drivers/kernelsu/Kconfig | head -20 || true
+
+          # 终极兜底：若仍无，直接 patch 顶层 Kconfig + 强制写 .config 后 syncconfig
           if ! grep -q '^CONFIG_KSU=y' .config; then
-            echo "=== olddefconfig 后仍无 KSU，强制追加并生成 autoconf ==="
+            echo "=== 强制顶层 Kconfig 直挂 ==="
+            cat >> drivers/Kconfig <<'EOF'
+          menu "Kernelsu Ultra"
+          source "drivers/kernelsu/Kconfig"
+          endmenu
+          EOF
             sed -i '/^CONFIG_KSU=/d; /^CONFIG_KSU_SUSFS=/d' .config
             cat >> .config <<'EOF'
           CONFIG_KSU=y
@@ -81,8 +88,9 @@ jobs:
           fi
 
           echo "=== 最终 KSU 配置 ==="
-          grep -E '^CONFIG_KSU|^CONFIG_KSU_SUSFS' .config || { echo "❌ .config 未开启 KSU"; exit 1; }
+          grep -iE '^CONFIG_.*KSU' .config || { echo "❌ .config 未开启 KSU"; exit 1; }
           echo "✅ SukiSU 驱动真实合入完成"
+          
           
       - name: Setup Proton Clang
         run: |
