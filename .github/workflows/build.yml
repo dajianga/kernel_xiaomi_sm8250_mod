@@ -254,8 +254,15 @@ jobs:
 
           # ===== 配置自检 =====
           echo "===== 关键配置自检 ====="
-          grep -E "CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_IPA|CONFIG_CLK_QCOM_UEBUG" .config | sort -u || true
+          grep -E "CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_INPUT|CONFIG_TOUCHSCREEN|CONFIG_SPI|CONFIG_I2C" .config | sort -u
+          grep -q 'CONFIG_KSU=y' .config || { echo "❌ CONFIG_KSU 丢失"; exit 1; }
+          ls drivers/kernelsu/*.c >/dev/null 2>&1 || { echo "❌ KSU 源码丢失"; exit 1; }
           echo "======================="
+
+          make ARCH=arm64 clean >/dev/null 2>&1 || true
+          make ARCH=arm64 -j$(nproc) Image.gz
+          make ARCH=arm64 -j$(nproc) arch/arm64/boot/dts/vendor/qcom/kona-v2.1-xrsrku4.dtb || true
+          echo "✅ build done"
 
           # ===== 清理后正式编译 =====
           make ARCH=arm64 clean >/dev/null 2>&1 || true
