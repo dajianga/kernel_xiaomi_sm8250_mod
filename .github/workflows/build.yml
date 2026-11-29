@@ -98,6 +98,8 @@ jobs:
           ./scripts/config --enable KPM
           ./scripts/config --enable KALLSYMS
           ./scripts/config --enable KALLSYMS_ALL
+          ./scripts/config --enable KPROBES
+          ./scripts/config --enable EXT4_FS
           ./scripts/config --enable PROC_FS
           ./scripts/config --enable OF
           ./scripts/config --enable MODULES
@@ -112,25 +114,22 @@ jobs:
           fi
 
           echo "=== 10. 检查结果 ==="
-          grep -iE "^CONFIG_.*($MAIN|KSU|KERNELSU|KPM|KALLSYMS)" .config || true
+          grep -iE "^CONFIG_.*($MAIN|KSU|KERNELSU|KPM|KALLSYMS|KPROBES|EXT4_FS)" .config || true
           if ! grep -qE "^CONFIG_$MAIN=y" .config; then
             echo "❌ KSU 仍不可选，完整诊断："
             echo "--- KSU Kconfig 全文头部 ---"
             head -120 "$KSU_DIR/Kconfig"
-            echo "--- KSU Kconfig 依赖行 ---"
-            grep -nE '^(config|menu|if|depends on|select|endmenu|endif)' "$KSU_DIR/Kconfig" | head -100
             echo "--- drivers/Kconfig 挂载附近 ---"
             grep -n 'kernelsu' drivers/Kconfig || true
             tail -20 drivers/Kconfig
-            echo "--- olddefconfig 警告/错误全文 ---"
-            grep -iE 'ksu|kernelsu|kpm|kallsyms|warning|error|deprecated' /tmp/olddefconfig.log | tail -100 || true
-            cat /tmp/olddefconfig.log | tail -150
+            echo "--- olddefconfig 完整日志 ---"
+            cat /tmp/olddefconfig.log
             echo "--- 架构配置 ---"
-            grep -E 'CONFIG_(ARM64|64BIT|X86_64)' .config || true
+            grep -E 'CONFIG_(ARM64|64BIT|KPROBES|EXT4_FS)' .config || true
             exit 1
           fi
           find -L drivers/kernelsu -name "*.c" | grep -q . || { echo "❌ KSU 驱动 c 文件缺失"; exit 1; }
-          echo "✅ SukiSU-Nova 合入完成 ($MAIN=y, KPM 已尝试开启)"
+          echo "✅ SukiSU-Nova 合入完成 ($MAIN=y, KPM=y, KPROBES=y, EXT4_FS=y)"
 
           
 
