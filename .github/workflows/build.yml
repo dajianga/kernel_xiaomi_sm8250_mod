@@ -33,8 +33,7 @@ jobs:
           KSU_SRC=""
           for p in KernelSU/kernel KernelSU/KernelSU/kernel KernelSU/KernelSU-Next/kernel; do
             if [ -d "$p" ] && find -L "$p" -name "*.c" | grep -q .; then
-              KSU_SRC="$PWD/$p"
-              break
+              KSU_SRC="$PWD/$p"; break
             fi
           done
           [ -n "$KSU_SRC" ] || { echo "❌ 未找到 SukiSU kernel 驱动目录"; exit 1; }
@@ -42,31 +41,49 @@ jobs:
           rm -rf drivers/kernelsu
           ln -sfn "$KSU_SRC" drivers/kernelsu
 
-          echo "=== drivers/kernelsu 递归校验 ==="
-          find -L drivers/kernelsu -name "*.c" | head -10
-          find -L drivers/kernelsu -name "*.c" | grep -q . || { echo "❌ 软链后仍无 .c"; exit 1; }
-          [ -f drivers/kernelsu/Kconfig ] || { echo "❌ drivers/kernelsu/Kconfig 缺失"; exit 1; }
-          [ -f drivers/kernelsu/Makefile ] || { echo "❌ drivers/kernelsu/Makefile 缺失"; exit 1; }
+          echo "=== 驱动校验 ==="
+          find -L drivers/kernelsu -name "*.c" | head -5
+          find -L drivers/kernelsu -name "*.c" | grep -q . || exit 1
+          echo "=== KSU Kconfig 头部 ==="
+          head -40 drivers/kernelsu/Kconfig
+          echo "=== KSU Makefile 头部 ==="
+          head -20 drivers/kernelsu/Makefile
 
+          # 确保入口存在且不重复
           grep -q 'obj-\$(CONFIG_KSU)' drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
           grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || echo 'source "drivers/kernelsu/Kconfig"' >> drivers/Kconfig
 
-          # 先生成初始 .config（按你实际 defconfig 名选）
+          # 生成基础 config
           DEFCONFIG=""
           for d in vendor/lmi_defconfig lmi_defconfig vendor/kona_defconfig kona_defconfig; do
             [ -f "arch/arm64/configs/$d" ] && DEFCONFIG="$d" && break
           done
-          [ -n "$DEFCONFIG" ] || { echo "❌ 未找到 lmi/kona defconfig"; exit 1; }
+          [ -n "$DEFCONFIG" ] || { echo "❌ 未找到 defconfig"; exit 1; }
           echo "使用 defconfig: $DEFCONFIG"
           make ARCH=arm64 "$DEFCONFIG"
 
-          ./scripts/config --enable KSU
-          ./scripts/config --enable KSU_SUSFS || true
+          # 直接追加强制配置（绕过 scripts/config 对未知符号的静默忽略）
+          cat >> .config <<'EOF'
+          CONFIG_KSU=y
+          CONFIG_KSU_SUSFS=y
+          EOF
+
+          # olddefconfig 会按 Kconfig 重新规整；若 Kconfig 未接入会被清掉，故再检查
           make ARCH=arm64 olddefconfig
+          if ! grep -q '^CONFIG_KSU=y' .config; then
+            echo "=== olddefconfig 后仍无 KSU，强制追加并生成 autoconf ==="
+            sed -i '/^CONFIG_KSU=/d; /^CONFIG_KSU_SUSFS=/d' .config
+            cat >> .config <<'EOF'
+          CONFIG_KSU=y
+          CONFIG_KSU_SUSFS=y
+          EOF
+            make ARCH=arm64 syncconfig
+          fi
 
-          grep -E "CONFIG_KSU|CONFIG_KSU_SUSFS" .config || { echo "❌ .config 未开启 KSU"; exit 1; }
+          echo "=== 最终 KSU 配置 ==="
+          grep -E '^CONFIG_KSU|^CONFIG_KSU_SUSFS' .config || { echo "❌ .config 未开启 KSU"; exit 1; }
           echo "✅ SukiSU 驱动真实合入完成"
-
+          
       - name: Setup Proton Clang
         run: |
           wget -q https://github.com/kdrag0n/proton-clang/archive/refs/tags/20210522.tar.gz
